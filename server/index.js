@@ -14,7 +14,6 @@ const WIN_REWARD_COINS = 150;
 
 // Mesmas ligas do cliente (App.js LEAGUES). Champions joga sempre na era '20'.
 const LEAGUES = {
-  geral: CLUB_NAMES,
   laliga: ['Real Madrid', 'Barcelona', 'Atlético', 'Valencia', 'Villarreal', 'Betis', 'Sevilla', 'Deportivo'],
   premier: ['Man United', 'Liverpool', 'Arsenal', 'Everton', 'Bolton', 'Newcastle', 'Man City'],
   seriea: ['Juventus', 'Milan', 'Inter', 'Napoli', 'Roma', 'Lazio', 'Fiorentina', 'Atalanta', 'Parma'],
@@ -127,7 +126,7 @@ function lookup(ws, target) {
 // ---------- Fila (matchmaking por liga) ----------
 
 function joinQueue(ws, msg) {
-  const league = msg.league === 'quick' ? 'quick' : validLeague(msg.league) ? msg.league : 'geral';
+  const league = msg.league === 'quick' ? 'quick' : validLeague(msg.league) ? msg.league : 'premier';
   if (ws.match || ws.challengeOut || ws.challengeIn) return; // ocupado
   if (!ws.playerName && msg.name != null) {
     // Registo implícito: sem 'registered' (o waiting/match confirma);
@@ -142,7 +141,7 @@ function joinQueue(ws, msg) {
   removeFromQueue(ws); // estava noutra liga: muda de fila
 
   // JOGO RÁPIDO ('quick'): emparelha com quem estiver à espera em qualquer
-  // liga; a liga do jogo é a do adversário à espera ('geral' se ambos quick).
+  // liga; a liga do jogo é a do adversário à espera (liga aleatória se ambos quick).
   // Quem entra numa liga normal também apanha quem espera em 'quick'.
   let opp = null; let oppLeague = null;
   const candidates = league === 'quick' ? [...waiting.entries()] : [[league, waiting.get(league)], ['quick', waiting.get('quick')]];
@@ -153,7 +152,7 @@ function joinQueue(ws, msg) {
   if (opp) {
     waiting.delete(oppLeague);
     opp.queueLeague = null;
-    const matchLeague = league === 'quick' ? (oppLeague === 'quick' ? 'geral' : oppLeague) : league;
+    const matchLeague = league === 'quick' ? (oppLeague === 'quick' ? rnd(Object.keys(LEAGUES)) : oppLeague) : league;
     new Match(opp, ws, matchLeague);
   } else {
     waiting.set(league, ws);
@@ -265,7 +264,7 @@ function leave(ws) {
 
 class Match {
   constructor(a, b, league) {
-    this.league = validLeague(league) ? league : 'geral';
+    this.league = validLeague(league) ? league : 'premier';
     this.clubs = LEAGUES[this.league].filter((c) => CLUBS[c]);
     this.players = [a, b];
     this.teams = [Array(11).fill(null), Array(11).fill(null)];
