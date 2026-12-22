@@ -42,7 +42,7 @@ let challengeSeq = 0;
 const isBusy = (ws) => Boolean(ws.match || ws.queueLeague || ws.challengeOut || ws.challengeIn);
 
 const wss = new WebSocketServer({ port: PORT });
-console.log('Driblando duel server on :' + PORT);
+console.log('DUEL XI duel server on :' + PORT);
 
 wss.on('connection', (ws) => {
   ws.isAlive = true;
@@ -127,7 +127,7 @@ function lookup(ws, target) {
 // ---------- Fila (matchmaking por liga) ----------
 
 function joinQueue(ws, msg) {
-  const league = validLeague(msg.league) ? msg.league : 'geral';
+  const league = msg.league === 'quick' ? 'quick' : validLeague(msg.league) ? msg.league : 'geral';
   if (ws.match || ws.challengeOut || ws.challengeIn) return; // ocupado
   if (!ws.playerName && msg.name != null) {
     // Registo implícito: sem 'registered' (o waiting/match confirma);
@@ -141,13 +141,21 @@ function joinQueue(ws, msg) {
   if (ws.queueLeague === league) { send(ws, { type: 'waiting', league }); return; }
   removeFromQueue(ws); // estava noutra liga: muda de fila
 
-  const opp = waiting.get(league);
-  if (opp && opp !== ws && opp.readyState === 1 && !opp.match && !opp.challengeOut && !opp.challengeIn) {
-    waiting.delete(league);
+  // JOGO RÁPIDO ('quick'): emparelha com quem estiver à espera em qualquer
+  // liga; a liga do jogo é a do adversário à espera ('geral' se ambos quick).
+  // Quem entra numa liga normal também apanha quem espera em 'quick'.
+  let opp = null; let oppLeague = null;
+  const candidates = league === 'quick' ? [...waiting.entries()] : [[league, waiting.get(league)], ['quick', waiting.get('quick')]];
+  for (const [lg, cand] of candidates) {
+    if (cand && cand !== ws && cand.readyState === 1 && !cand.match && !cand.challengeOut && !cand.challengeIn) { opp = cand; oppLeague = lg; break; }
+    if (cand && cand !== ws) { waiting.delete(lg); cand.queueLeague = null; } // entrada morta
+  }
+  if (opp) {
+    waiting.delete(oppLeague);
     opp.queueLeague = null;
-    new Match(opp, ws, league);
+    const matchLeague = league === 'quick' ? (oppLeague === 'quick' ? 'geral' : oppLeague) : league;
+    new Match(opp, ws, matchLeague);
   } else {
-    if (opp && opp !== ws) { waiting.delete(league); opp.queueLeague = null; } // entrada morta
     waiting.set(league, ws);
     ws.queueLeague = league;
     send(ws, { type: 'waiting', league });
