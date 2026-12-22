@@ -1,4 +1,6 @@
-import { WebSocketServer } from 'ws';
+// Default import: funciona com ws 7 e 8 (o named export nem sempre é detectado em ESM).
+import WebSocket from 'ws';
+const WebSocketServer = WebSocket.WebSocketServer || WebSocket.Server;
 import { CLUBS } from '../data.js';
 
 const PORT = process.env.PORT || 8080;
@@ -7,24 +9,64 @@ const SLOTS = ['GR', 'LD', 'DC', 'DC', 'LE', 'MCD', 'MC', 'MO', 'ED', 'PL', 'EE'
 const LINE = { GR: 0, LD: 1, DC: 1, LE: 1, MCD: 2, MC: 2, MO: 2, ED: 3, PL: 3, EE: 3 };
 const CLUB_NAMES = Object.keys(CLUBS);
 const PICK_SECONDS = 25;
+const CHALLENGE_TIMEOUT_MS = 30000;
+const WIN_REWARD_COINS = 150;
+
+// Mesmas ligas do cliente (App.js LEAGUES). Champions joga sempre na era '20'.
+const LEAGUES = {
+  geral: CLUB_NAMES,
+  laliga: ['Real Madrid', 'Barcelona', 'Atlético', 'Valencia', 'Villarreal', 'Betis', 'Sevilla', 'Deportivo'],
+  premier: ['Man United', 'Liverpool', 'Arsenal', 'Everton', 'Bolton', 'Newcastle', 'Man City'],
+  seriea: ['Juventus', 'Milan', 'Inter', 'Napoli', 'Roma', 'Lazio', 'Fiorentina', 'Atalanta', 'Parma'],
+  champions: ['Real Madrid', 'Barcelona', 'Man City', 'Liverpool', 'Bayern', 'PSG', 'Arsenal', 'Inter', 'Atlético', 'Dortmund', 'FC Porto', 'Benfica'],
+  libertadores: ['Flamengo', 'Palmeiras', 'Santos', 'Boca Juniors', 'River Plate', 'Sao Paulo', 'Gremio', 'Corinthians', 'Atletico Mineiro'],
+};
+
+// Nome de perfil: 3-16 caracteres, letras (incl. acentos), números, _ . -
+const NAME_RE = /^[\p{L}\p{N}_.\-]{3,16}$/u;
 
 const rnd = (a) => a[Math.floor(Math.random() * a.length)];
 const shuffle = (a) => a.slice().sort(() => Math.random() - 0.5);
-const send = (ws, obj) => { if (ws.readyState === 1) ws.send(JSON.stringify(obj)); };
+const send = (ws, obj) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); };
+const validLeague = (league) => typeof league === 'string' && Object.prototype.hasOwnProperty.call(LEAGUES, league);
 
-let waiting = null;
+// Estado global
+const registry = new Map(); // nome em minúsculas -> ws
+const waiting = new Map(); // liga -> ws à espera na fila dessa liga
+const challenges = new Map(); // id -> { id, from, to, league, timer }
+let challengeSeq = 0;
+
+// Por ligação: ws.playerName (nome registado ou null), ws.match,
+// ws.queueLeague (liga em que está na fila ou null),
+// ws.challengeOut / ws.challengeIn (id do desafio pendente ou null).
+const isBusy = (ws) => Boolean(ws.match || ws.queueLeague || ws.challengeOut || ws.challengeIn);
+
 const wss = new WebSocketServer({ port: PORT });
 console.log('Driblando duel server on :' + PORT);
 
 wss.on('connection', (ws) => {
   ws.isAlive = true;
+  ws.playerName = null;
+  ws.match = null;
+  ws.queueLeague = null;
+  ws.challengeOut = null;
+  ws.challengeIn = null;
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('message', (raw) => {
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
-    if (msg.type === 'queue') joinQueue(ws, String(msg.name || 'Jogador').slice(0, 16));
-    else if (msg.type === 'pick' && ws.match) ws.match.pick(ws, String(msg.name || ''));
-    else if (msg.type === 'leave') leave(ws);
+    if (!msg || typeof msg.type !== 'string') return;
+    switch (msg.type) {
+      case 'register': register(ws, msg.name, true); break;
+      case 'queue': joinQueue(ws, msg); break;
+      case 'leaveQueue': leaveQueue(ws); break;
+      case 'lookup': lookup(ws, msg.target); break;
+      case 'challenge': challenge(ws, msg.target, msg.league); break;
+      case 'challengeResponse': challengeResponse(ws, msg.id, msg.accept); break;
+      case 'cancelChallenge': cancelChallenge(ws); break;
+      case 'pick': if (ws.match) ws.match.pick(ws, String(msg.name || '')); break;
+      case 'leave': leave(ws); break;
+    }
   });
   ws.on('close', () => leave(ws));
 });
@@ -37,25 +79,186 @@ setInterval(() => {
   });
 }, 30000);
 
-function leave(ws) {
-  if (waiting === ws) waiting = null;
-  if (ws.match) ws.match.forfeit(ws);
+// ---------- Registo de nomes ----------
+
+// Tenta registar `name` para esta ligação. Re-register troca o nome e liberta
+// o antigo; se falhar, o nome anterior mantém-se. Com `reply`, responde
+// registered/registerError. Devolve true se ficou registado com esse nome.
+function register(ws, name, reply) {
+  const clean = typeof name === 'string' ? name.trim() : '';
+  if (!NAME_RE.test(clean)) {
+    if (reply) send(ws, { type: 'registerError', reason: 'invalid' });
+    return false;
+  }
+  const key = clean.toLowerCase();
+  const holder = registry.get(key);
+  if (holder && holder !== ws) {
+    if (reply) send(ws, { type: 'registerError', reason: 'taken' });
+    return false;
+  }
+  if (ws.playerName && ws.playerName.toLowerCase() !== key) {
+    if (registry.get(ws.playerName.toLowerCase()) === ws) registry.delete(ws.playerName.toLowerCase());
+  }
+  ws.playerName = clean;
+  registry.set(key, ws);
+  if (reply) send(ws, { type: 'registered', name: clean });
+  return true;
 }
 
-function joinQueue(ws, name) {
-  ws.playerName = name || 'Jogador';
-  if (waiting && waiting !== ws && waiting.readyState === 1) {
-    const opp = waiting;
-    waiting = null;
-    new Match(opp, ws);
+function unregister(ws) {
+  if (ws.playerName && registry.get(ws.playerName.toLowerCase()) === ws) {
+    registry.delete(ws.playerName.toLowerCase());
+  }
+  ws.playerName = null;
+}
+
+function lookup(ws, target) {
+  const clean = typeof target === 'string' ? target.trim() : '';
+  const holder = clean ? registry.get(clean.toLowerCase()) : null;
+  const online = Boolean(holder && holder.readyState === 1);
+  send(ws, {
+    type: 'lookupResult',
+    target: typeof target === 'string' ? target : clean,
+    online,
+    busy: online ? isBusy(holder) : false,
+  });
+}
+
+// ---------- Fila (matchmaking por liga) ----------
+
+function joinQueue(ws, msg) {
+  const league = validLeague(msg.league) ? msg.league : 'geral';
+  if (ws.match || ws.challengeOut || ws.challengeIn) return; // ocupado
+  if (!ws.playerName && msg.name != null) {
+    // Registo implícito: sem 'registered' (o waiting/match confirma);
+    // se o nome estiver ocupado/inválido, avisa e não entra na fila.
+    if (!register(ws, msg.name, false)) {
+      const clean = typeof msg.name === 'string' ? msg.name.trim() : '';
+      send(ws, { type: 'registerError', reason: NAME_RE.test(clean) ? 'taken' : 'invalid' });
+      return;
+    }
+  }
+  if (ws.queueLeague === league) { send(ws, { type: 'waiting', league }); return; }
+  removeFromQueue(ws); // estava noutra liga: muda de fila
+
+  const opp = waiting.get(league);
+  if (opp && opp !== ws && opp.readyState === 1 && !opp.match && !opp.challengeOut && !opp.challengeIn) {
+    waiting.delete(league);
+    opp.queueLeague = null;
+    new Match(opp, ws, league);
   } else {
-    waiting = ws;
-    send(ws, { type: 'waiting' });
+    if (opp && opp !== ws) { waiting.delete(league); opp.queueLeague = null; } // entrada morta
+    waiting.set(league, ws);
+    ws.queueLeague = league;
+    send(ws, { type: 'waiting', league });
   }
 }
 
+function removeFromQueue(ws) {
+  if (ws.queueLeague && waiting.get(ws.queueLeague) === ws) waiting.delete(ws.queueLeague);
+  ws.queueLeague = null;
+}
+
+function leaveQueue(ws) {
+  removeFromQueue(ws);
+  send(ws, { type: 'queueLeft' });
+}
+
+// ---------- Desafios 1v1 por nome ----------
+
+function challenge(ws, target, league) {
+  const fail = (reason) => send(ws, { type: 'challengeError', reason });
+  if (!ws.playerName) return fail('invalid');
+  const clean = typeof target === 'string' ? target.trim() : '';
+  if (!NAME_RE.test(clean)) return fail('invalid');
+  if (!validLeague(league)) return fail('invalid');
+  if (clean.toLowerCase() === ws.playerName.toLowerCase()) return fail('self');
+  const other = registry.get(clean.toLowerCase());
+  if (!other || other.readyState !== 1) return fail('offline');
+  if (isBusy(ws) || isBusy(other)) return fail('busy');
+
+  const id = 'ch_' + (++challengeSeq) + '_' + Math.random().toString(36).slice(2, 8);
+  const entry = { id, from: ws, to: other, league, timer: null };
+  entry.timer = setTimeout(() => expireChallenge(id), CHALLENGE_TIMEOUT_MS);
+  challenges.set(id, entry);
+  ws.challengeOut = id;
+  other.challengeIn = id;
+  send(other, { type: 'challengeInvite', id, from: ws.playerName, league });
+  send(ws, { type: 'challengeSent', target: other.playerName, league });
+}
+
+// Remove o desafio pendente e limpa as referências dos dois lados.
+function clearChallenge(entry) {
+  clearTimeout(entry.timer);
+  challenges.delete(entry.id);
+  if (entry.from.challengeOut === entry.id) entry.from.challengeOut = null;
+  if (entry.to.challengeIn === entry.id) entry.to.challengeIn = null;
+}
+
+function expireChallenge(id) {
+  const entry = challenges.get(id);
+  if (!entry) return;
+  clearChallenge(entry);
+  const note = { type: 'challengeExpired', id, from: entry.from.playerName, target: entry.to.playerName, league: entry.league };
+  send(entry.from, note);
+  send(entry.to, note);
+}
+
+function challengeResponse(ws, id, accept) {
+  const entry = challenges.get(id);
+  if (!entry || entry.to !== ws) return; // desconhecido, expirado ou não é para ti
+  clearChallenge(entry);
+  if (!accept) {
+    send(entry.from, { type: 'challengeDeclined', from: ws.playerName, league: entry.league });
+    return;
+  }
+  const fromFree = entry.from.readyState === 1 && !isBusy(entry.from);
+  const toFree = ws.readyState === 1 && !isBusy(ws);
+  if (!fromFree || !toFree) {
+    const reason = entry.from.readyState !== 1 || ws.readyState !== 1 ? 'offline' : 'busy';
+    send(entry.from, { type: 'challengeError', reason });
+    send(ws, { type: 'challengeError', reason });
+    return;
+  }
+  new Match(entry.from, ws, entry.league);
+}
+
+function cancelChallenge(ws) {
+  if (!ws.challengeOut) return;
+  const entry = challenges.get(ws.challengeOut);
+  if (!entry) { ws.challengeOut = null; return; }
+  clearChallenge(entry);
+  // O desafiado precisa de fechar o convite; quem cancelou já sabe.
+  send(entry.to, { type: 'challengeExpired', id: entry.id, from: ws.playerName, target: entry.to.playerName, league: entry.league });
+}
+
+// ---------- Saída / desconexão ----------
+
+function leave(ws) {
+  removeFromQueue(ws);
+  // Desafio pendente (enviado ou recebido): avisa o outro lado.
+  const pendingId = ws.challengeOut || ws.challengeIn;
+  if (pendingId) {
+    const entry = challenges.get(pendingId);
+    if (entry) {
+      clearChallenge(entry);
+      const other = entry.from === ws ? entry.to : entry.from;
+      send(other, { type: 'challengeExpired', id: entry.id, from: entry.from.playerName, target: entry.to.playerName, league: entry.league });
+    } else {
+      ws.challengeOut = null;
+      ws.challengeIn = null;
+    }
+  }
+  if (ws.match) ws.match.forfeit(ws);
+  unregister(ws);
+}
+
+// ---------- Jogo ----------
+
 class Match {
-  constructor(a, b) {
+  constructor(a, b, league) {
+    this.league = validLeague(league) ? league : 'geral';
+    this.clubs = LEAGUES[this.league].filter((c) => CLUBS[c]);
     this.players = [a, b];
     this.teams = [Array(11).fill(null), Array(11).fill(null)];
     this.pickedNames = [{}, {}];
@@ -64,14 +267,14 @@ class Match {
     this.turn = this.firstPicker;
     this.over = false;
     a.match = this; b.match = this;
-    send(a, { type: 'match', opponent: b.playerName, youFirst: this.firstPicker === 0 });
-    send(b, { type: 'match', opponent: a.playerName, youFirst: this.firstPicker === 1 });
+    send(a, { type: 'match', opponent: b.playerName || 'Jogador', youFirst: this.firstPicker === 0, league: this.league });
+    send(b, { type: 'match', opponent: a.playerName || 'Jogador', youFirst: this.firstPicker === 1, league: this.league });
     this.startRound();
   }
 
   startRound() {
-    this.club = rnd(CLUB_NAMES);
-    this.era = rnd(ERAS);
+    this.club = rnd(this.clubs);
+    this.era = this.league === 'champions' ? '20' : rnd(ERAS);
     this.turn = this.round % 2 === 1 ? this.firstPicker : 1 - this.firstPicker;
     this.picksThisRound = 0;
     this.options = this.buildOptions();
@@ -91,6 +294,7 @@ class Match {
       round: this.round,
       club: this.club,
       era: this.era,
+      league: this.league,
       options: this.options,
       yourTurn: this.turn === i,
       seconds: PICK_SECONDS,
@@ -186,25 +390,31 @@ class Match {
     this.over = true;
     clearTimeout(this.timer);
     const s = [this.strength(this.teams[0]), this.strength(this.teams[1])];
+    // Score/épocas são só informativos: vence o overall médio mais forte.
     const seasons = [this.season(s[0].total), this.season(s[1].total)];
     const diff = s[0].total - s[1].total;
-    let g = [this.goals(Math.max(0.3, 1.45 + diff * 0.22)), this.goals(Math.max(0.3, 1.45 - diff * 0.22))];
-    let winner;
-    if (g[0] !== g[1]) winner = g[0] > g[1] ? 0 : 1;
-    else if (seasons[0].pts !== seasons[1].pts) winner = seasons[0].pts > seasons[1].pts ? 0 : 1;
-    else winner = s[0].total >= s[1].total ? 0 : 1;
-    this.players.forEach((ws, i) => send(ws, {
-      type: 'result',
-      youWon: winner === i,
-      score: [g[i], g[1 - i]],
-      yourSeason: seasons[i],
-      oppSeason: seasons[1 - i],
-      yourAvg: Number(s[i].avg.toFixed(1)),
-      oppAvg: Number(s[1 - i].avg.toFixed(1)),
-      yourTeam: this.teams[i],
-      oppTeam: this.teams[1 - i],
-      opponent: this.players[1 - i].playerName,
-    }));
+    const g = [this.goals(Math.max(0.3, 1.45 + diff * 0.22)), this.goals(Math.max(0.3, 1.45 - diff * 0.22))];
+    const sums = this.teams.map((t) => t.reduce((sum, p) => sum + p[2], 0));
+    const draw = sums[0] === sums[1];
+    const winner = draw ? -1 : sums[0] > sums[1] ? 0 : 1;
+    this.players.forEach((ws, i) => {
+      const youWon = !draw && winner === i;
+      send(ws, {
+        type: 'result',
+        youWon,
+        draw,
+        rewardCoins: youWon ? WIN_REWARD_COINS : 0,
+        league: this.league,
+        score: [g[i], g[1 - i]],
+        yourSeason: seasons[i],
+        oppSeason: seasons[1 - i],
+        yourAvg: Number(s[i].avg.toFixed(2)),
+        oppAvg: Number(s[1 - i].avg.toFixed(2)),
+        yourTeam: this.teams[i],
+        oppTeam: this.teams[1 - i],
+        opponent: this.players[1 - i].playerName || 'Jogador',
+      });
+    });
     this.players.forEach((ws) => { ws.match = null; });
   }
 
@@ -214,7 +424,16 @@ class Match {
     clearTimeout(this.timer);
     const i = this.players.indexOf(ws);
     const other = this.players[1 - i];
-    send(other, { type: 'forfeit', youWon: true, opponent: ws.playerName });
+    send(other, {
+      type: 'forfeit',
+      youWon: true,
+      draw: false,
+      rewardCoins: WIN_REWARD_COINS,
+      league: this.league,
+      opponent: ws.playerName || 'Jogador',
+      yourTeam: this.teams[1 - i],
+      oppTeam: this.teams[i],
+    });
     this.players.forEach((p) => { p.match = null; });
   }
 }
