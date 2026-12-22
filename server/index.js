@@ -1,6 +1,6 @@
 // Default import: funciona com ws 7 e 8 (o named export nem sempre é detectado em ESM).
-import WebSocket from 'ws';
-const WebSocketServer = WebSocket.WebSocketServer || WebSocket.Server;
+import WebSocket, { WebSocketServer as WSSNamed } from 'ws';
+const WebSocketServer = WSSNamed || WebSocket.WebSocketServer || WebSocket.Server;
 import { CLUBS } from '../data.js';
 
 const PORT = process.env.PORT || 8080;
@@ -17,6 +17,8 @@ const LEAGUES = {
   laliga: ['Real Madrid', 'Barcelona', 'Atlético', 'Valencia', 'Villarreal', 'Betis', 'Sevilla', 'Deportivo'],
   premier: ['Man United', 'Liverpool', 'Arsenal', 'Everton', 'Bolton', 'Newcastle', 'Man City'],
   seriea: ['Juventus', 'Milan', 'Inter', 'Napoli', 'Roma', 'Lazio', 'Fiorentina', 'Atalanta', 'Parma'],
+  bundesliga: ['Bayern', 'Dortmund', 'Leverkusen', 'Schalke', 'Hamburgo', 'Gladbach', 'Stuttgart', 'Werder Bremen'],
+  ligue1: ['PSG', 'Marseille', 'Lyon', 'Monaco', 'Lille', 'Saint-Étienne', 'Bordeaux', 'Nantes'],
   champions: ['Real Madrid', 'Barcelona', 'Man City', 'Liverpool', 'Bayern', 'PSG', 'Arsenal', 'Inter', 'Atlético', 'Dortmund', 'FC Porto', 'Benfica'],
   libertadores: ['Flamengo', 'Palmeiras', 'Santos', 'Boca Juniors', 'River Plate', 'Sao Paulo', 'Gremio', 'Corinthians', 'Atletico Mineiro'],
 };
@@ -27,6 +29,10 @@ const NAME_RE = /^[\p{L}\p{N}_.\-]{3,16}$/u;
 const rnd = (a) => a[Math.floor(Math.random() * a.length)];
 const shuffle = (a) => a.slice().sort(() => Math.random() - 0.5);
 const send = (ws, obj) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); };
+// Equipas ALL STAR raras: uma por liga nacional original, ~5% de sair no sorteio.
+const ALL_STARS = { seriea: 'ALL STAR ITÁLIA', laliga: 'ALL STAR ESPANHA', premier: 'ALL STAR INGLATERRA' };
+const ALL_STAR_CHANCE = 0.05;
+const pickClubFor = (league, clubs) => (ALL_STARS[league] && Math.random() < ALL_STAR_CHANCE) ? ALL_STARS[league] : rnd(clubs);
 const validLeague = (league) => typeof league === 'string' && Object.prototype.hasOwnProperty.call(LEAGUES, league);
 
 // Estado global
@@ -280,7 +286,7 @@ class Match {
   }
 
   startRound() {
-    this.club = rnd(this.clubs);
+    this.club = pickClubFor(this.league, this.clubs);
     this.era = this.league === 'champions' ? '20' : rnd(ERAS);
     this.turn = this.round % 2 === 1 ? this.firstPicker : 1 - this.firstPicker;
     this.picksThisRound = 0;
