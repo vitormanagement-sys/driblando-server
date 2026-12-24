@@ -297,8 +297,9 @@ class Match {
 
   buildOptions() {
     // Opções partilhadas: quem escolhe primeiro tira o jogador do quadro.
+    // Plantel inteiro (11); cada jogador vê os primeiros 7 (scroll na barra).
     const pool = shuffle(CLUBS[this.club][this.era].slice());
-    return pool.slice(0, 8);
+    return pool.slice(0, 11);
   }
 
   sendRound() {
@@ -320,7 +321,7 @@ class Match {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       if (this.over) return;
-      const best = this.options.slice().sort((x, y) => y[2] - x[2])[0];
+      const best = this.options.slice(0, 7).sort((x, y) => y[2] - x[2])[0]; // só os 7 visíveis
       if (best) this.applyPick(this.turn, best);
     }, PICK_SECONDS * 1000);
   }
@@ -328,7 +329,7 @@ class Match {
   pick(ws, name) {
     const i = this.players.indexOf(ws);
     if (this.over || i !== this.turn) return;
-    const player = this.options.find((p) => p[0] === name);
+    const player = this.options.slice(0, 7).find((p) => p[0] === name); // só os 7 visíveis
     if (!player) return;
     this.applyPick(i, player);
   }
