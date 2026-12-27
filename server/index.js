@@ -2,6 +2,8 @@
 import WebSocket, { WebSocketServer as WSSNamed } from 'ws';
 const WebSocketServer = WSSNamed || WebSocket.WebSocketServer || WebSocket.Server;
 import { CLUBS } from '../data.js';
+import { STREETS_SQUADS, STREETS_CLUBS } from '../streets-squads.js';
+Object.assign(CLUBS, STREETS_SQUADS);
 import { normalizeFormation, formationSlots, placePlayerInFormation } from '../tactics.js';
 
 const PORT = process.env.PORT || 8080;
@@ -20,6 +22,7 @@ const LEAGUES = {
   ligue1: ['PSG', 'Marseille', 'Lyon', 'Monaco', 'Lille', 'Saint-Étienne', 'Bordeaux', 'Nantes'],
   champions: ['Real Madrid', 'Barcelona', 'Man City', 'Liverpool', 'Bayern', 'PSG', 'Arsenal', 'Inter', 'Atlético', 'Dortmund', 'FC Porto', 'Benfica'],
   libertadores: ['Flamengo', 'Palmeiras', 'Santos', 'Boca Juniors', 'River Plate', 'Sao Paulo', 'Gremio', 'Corinthians', 'Atletico Mineiro'],
+  streets: STREETS_CLUBS,
 };
 
 // Nome de perfil: 3-16 caracteres, letras (incl. acentos), números, _ . -
@@ -38,7 +41,7 @@ const validLeague = (league) => typeof league === 'string' && Object.prototype.h
 // servidor (ver LOJA-IAP.md). Aqui só se valida que o plantel existe e não
 // é ALL STAR (sorteio raro, não se compra).
 const validSquad = (squad) => Boolean(squad && typeof squad.club === 'string' && typeof squad.era === 'string'
-  && !/^ALL STAR/i.test(squad.club) && CLUBS[squad.club] && Array.isArray(CLUBS[squad.club][squad.era])
+  && !/^ALL STAR/i.test(squad.club) && !STREETS_CLUBS.includes(squad.club) && CLUBS[squad.club] && Array.isArray(CLUBS[squad.club][squad.era])
   && CLUBS[squad.club][squad.era].length === 11);
 const cleanSquad = (squad) => (validSquad(squad) ? { club: squad.club, era: squad.era } : null);
 
@@ -314,7 +317,7 @@ class Match {
 
   startRound() {
     this.club = pickClubFor(this.league, this.clubs);
-    this.era = this.league === 'champions' ? '20' : rnd(ERAS);
+    this.era = this.league === 'streets' ? Object.keys(CLUBS[this.club])[0] : this.league === 'champions' ? '20' : rnd(ERAS);
     this.turn = this.round % 2 === 1 ? this.firstPicker : 1 - this.firstPicker;
     this.picksThisRound = 0;
     this.options = this.buildOptions();
