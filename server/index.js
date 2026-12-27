@@ -2,11 +2,10 @@
 import WebSocket, { WebSocketServer as WSSNamed } from 'ws';
 const WebSocketServer = WSSNamed || WebSocket.WebSocketServer || WebSocket.Server;
 import { CLUBS } from '../data.js';
+import { normalizeFormation, formationSlots, placePlayerInFormation } from '../tactics.js';
 
 const PORT = process.env.PORT || 8080;
 const ERAS = ['00', '10', '20'];
-const SLOTS = ['GR', 'LD', 'DC', 'DC', 'LE', 'MCD', 'MC', 'MO', 'ED', 'PL', 'EE'];
-const LINE = { GR: 0, LD: 1, DC: 1, LE: 1, MCD: 2, MC: 2, MO: 2, ED: 3, PL: 3, EE: 3 };
 const CLUB_NAMES = Object.keys(CLUBS);
 const PICK_SECONDS = 25;
 const CHALLENGE_TIMEOUT_MS = 30000;
@@ -34,6 +33,14 @@ const ALL_STARS = { seriea: 'ALL STAR ITÁLIA', laliga: 'ALL STAR ESPANHA', prem
 const ALL_STAR_CHANCE = 0.05;
 const pickClubFor = (league, clubs) => (ALL_STARS[league] && Math.random() < ALL_STAR_CHANCE) ? ALL_STARS[league] : rnd(clubs);
 const validLeague = (league) => typeof league === 'string' && Object.prototype.hasOwnProperty.call(LEAGUES, league);
+// Loja: equipa+era comprada (10 jogos). O cliente declara a ativação; o
+// inventário/recibos vivem no telemóvel até haver validação de recibos no
+// servidor (ver LOJA-IAP.md). Aqui só se valida que o plantel existe e não
+// é ALL STAR (sorteio raro, não se compra).
+const validSquad = (squad) => Boolean(squad && typeof squad.club === 'string' && typeof squad.era === 'string'
+  && !/^ALL STAR/i.test(squad.club) && CLUBS[squad.club] && Array.isArray(CLUBS[squad.club][squad.era])
+  && CLUBS[squad.club][squad.era].length === 11);
+const cleanSquad = (squad) => (validSquad(squad) ? { club: squad.club, era: squad.era } : null);
 
 // Estado global
 const registry = new Map(); // nome em minúsculas -> ws
@@ -56,6 +63,8 @@ wss.on('connection', (ws) => {
   ws.queueLeague = null;
   ws.challengeOut = null;
   ws.challengeIn = null;
+  ws.pendingSquad = null; // equipa comprada pré-escolhida para o próximo jogo
+  ws.pendingFormation = null; // tática escolhida antes do draft (validada)
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('message', (raw) => {
     let msg;
@@ -66,8 +75,9 @@ wss.on('connection', (ws) => {
       case 'queue': joinQueue(ws, msg); break;
       case 'leaveQueue': leaveQueue(ws); break;
       case 'lookup': lookup(ws, msg.target); break;
-      case 'challenge': challenge(ws, msg.target, msg.league); break;
-      case 'challengeResponse': challengeResponse(ws, msg.id, msg.accept); break;
+      case 'challenge': challenge(ws, msg.target, msg.league, msg.squad, msg.formation); break;
+      case 'challengeResponse': challengeResponse(ws, msg.id, msg.accept, msg.squad, msg.formation); break;
+      case 'activateSquad': if (ws.match) ws.match.activateSquad(ws, msg); break;
       case 'cancelChallenge': cancelChallenge(ws); break;
       case 'pick': if (ws.match) ws.match.pick(ws, String(msg.name || '')); break;
       case 'leave': leave(ws); break;
@@ -159,8 +169,12 @@ function joinQueue(ws, msg) {
     waiting.delete(oppLeague);
     opp.queueLeague = null;
     const matchLeague = league === 'quick' ? (oppLeague === 'quick' ? rnd(Object.keys(LEAGUES)) : oppLeague) : league;
+    ws.pendingSquad = cleanSquad(msg.squad);
+    ws.pendingFormation = normalizeFormation(msg.formation);
     new Match(opp, ws, matchLeague);
   } else {
+    ws.pendingSquad = cleanSquad(msg.squad);
+    ws.pendingFormation = normalizeFormation(msg.formation);
     waiting.set(league, ws);
     ws.queueLeague = league;
     send(ws, { type: 'waiting', league });
@@ -179,7 +193,7 @@ function leaveQueue(ws) {
 
 // ---------- Desafios 1v1 por nome ----------
 
-function challenge(ws, target, league) {
+function challenge(ws, target, league, squad, formation) {
   const fail = (reason) => send(ws, { type: 'challengeError', reason });
   if (!ws.playerName) return fail('invalid');
   const clean = typeof target === 'string' ? target.trim() : '';
@@ -191,12 +205,12 @@ function challenge(ws, target, league) {
   if (isBusy(ws) || isBusy(other)) return fail('busy');
 
   const id = 'ch_' + (++challengeSeq) + '_' + Math.random().toString(36).slice(2, 8);
-  const entry = { id, from: ws, to: other, league, timer: null };
+  const entry = { id, from: ws, to: other, league, squad: cleanSquad(squad), formation: normalizeFormation(formation), timer: null };
   entry.timer = setTimeout(() => expireChallenge(id), CHALLENGE_TIMEOUT_MS);
   challenges.set(id, entry);
   ws.challengeOut = id;
   other.challengeIn = id;
-  send(other, { type: 'challengeInvite', id, from: ws.playerName, league });
+  send(other, { type: 'challengeInvite', id, from: ws.playerName, league, formation: entry.formation });
   send(ws, { type: 'challengeSent', target: other.playerName, league });
 }
 
@@ -217,7 +231,7 @@ function expireChallenge(id) {
   send(entry.to, note);
 }
 
-function challengeResponse(ws, id, accept) {
+function challengeResponse(ws, id, accept, squad, formation) {
   const entry = challenges.get(id);
   if (!entry || entry.to !== ws) return; // desconhecido, expirado ou não é para ti
   clearChallenge(entry);
@@ -233,6 +247,10 @@ function challengeResponse(ws, id, accept) {
     send(ws, { type: 'challengeError', reason });
     return;
   }
+  entry.from.pendingSquad = entry.squad || null;
+  entry.from.pendingFormation = entry.formation || null;
+  ws.pendingSquad = cleanSquad(squad);
+  ws.pendingFormation = normalizeFormation(formation);
   new Match(entry.from, ws, entry.league);
 }
 
@@ -275,13 +293,22 @@ class Match {
     this.players = [a, b];
     this.teams = [Array(11).fill(null), Array(11).fill(null)];
     this.pickedNames = [{}, {}];
+    this.squads = [cleanSquad(a.pendingSquad), cleanSquad(b.pendingSquad)];
+    // Tática de cada jogador, escolhida antes do draft e validada aqui:
+    // valor inválido/ausente (cliente antigo) cai no 4-3-3.
+    this.formations = [normalizeFormation(a.pendingFormation), normalizeFormation(b.pendingFormation)];
+    this.squadRemaining = this.squads.map((sq) => (sq ? CLUBS[sq.club][sq.era].slice() : null));
+    a.pendingSquad = null; b.pendingSquad = null; a.pendingFormation = null; b.pendingFormation = null;
     this.round = 1;
     this.firstPicker = Math.random() < 0.5 ? 0 : 1;
     this.turn = this.firstPicker;
     this.over = false;
     a.match = this; b.match = this;
-    send(a, { type: 'match', opponent: b.playerName || 'Jogador', youFirst: this.firstPicker === 0, league: this.league });
-    send(b, { type: 'match', opponent: a.playerName || 'Jogador', youFirst: this.firstPicker === 1, league: this.league });
+    send(a, { type: 'match', opponent: b.playerName || 'Jogador', youFirst: this.firstPicker === 0, league: this.league, yourFormation: this.formations[0], oppFormation: this.formations[1] });
+    send(b, { type: 'match', opponent: a.playerName || 'Jogador', youFirst: this.firstPicker === 1, league: this.league, yourFormation: this.formations[1], oppFormation: this.formations[0] });
+    this.players.forEach((ws, i) => {
+      if (this.squads[i]) send(ws, { type: 'squadActivated', club: this.squads[i].club, era: this.squads[i].era });
+    });
     this.startRound();
   }
 
@@ -302,18 +329,42 @@ class Match {
     return pool.slice(0, 11);
   }
 
+  // Com equipa comprada ativa, as escolhas desse jogador vêm só do plantel
+  // comprado (todos os restantes, escolhe quem quiser); o rival continua
+  // com o clube+era sorteado da ronda.
+  optionsFor(i) { return this.squads[i] ? this.squadRemaining[i] : this.options; }
+  clubFor(i) { return this.squads[i] ? this.squads[i].club : this.club; }
+  eraFor(i) { return this.squads[i] ? this.squads[i].era : this.era; }
+  visibleFor(i) { return this.squads[i] ? this.squadRemaining[i] : this.options.slice(0, 7); }
+
+  activateSquad(ws, msg) {
+    const i = this.players.indexOf(ws);
+    if (this.over || i < 0) return;
+    const squad = cleanSquad(msg);
+    if (!squad || this.squads[i]) { send(ws, { type: 'squadRejected' }); return; }
+    this.squads[i] = squad;
+    this.squadRemaining[i] = CLUBS[squad.club][squad.era].filter((p) => !this.pickedNames[i][p[0]]);
+    send(ws, {
+      type: 'squadActivated', club: squad.club, era: squad.era,
+      options: this.optionsFor(i), yourTurn: this.turn === i,
+    });
+    this.armTimer();
+  }
+
   sendRound() {
     this.players.forEach((ws, i) => send(ws, {
       type: 'round',
       round: this.round,
-      club: this.club,
-      era: this.era,
+      club: this.clubFor(i),
+      era: this.eraFor(i),
       league: this.league,
-      options: this.options,
+      options: this.optionsFor(i),
       yourTurn: this.turn === i,
       seconds: PICK_SECONDS,
       yourTeam: this.teams[i],
       oppTeam: this.teams[1 - i],
+      yourFormation: this.formations[i],
+      oppFormation: this.formations[1 - i],
     }));
   }
 
@@ -321,7 +372,7 @@ class Match {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       if (this.over) return;
-      const best = this.options.slice(0, 7).sort((x, y) => y[2] - x[2])[0]; // só os 7 visíveis
+      const best = this.visibleFor(this.turn).slice().sort((x, y) => y[2] - x[2])[0]; // só os visíveis
       if (best) this.applyPick(this.turn, best);
     }, PICK_SECONDS * 1000);
   }
@@ -329,34 +380,34 @@ class Match {
   pick(ws, name) {
     const i = this.players.indexOf(ws);
     if (this.over || i !== this.turn) return;
-    const player = this.options.slice(0, 7).find((p) => p[0] === name); // só os 7 visíveis
+    const player = this.visibleFor(i).find((p) => p[0] === name); // só os visíveis (plantel comprado: todos)
     if (!player) return;
     this.applyPick(i, player);
   }
 
   applyPick(i, p) {
     clearTimeout(this.timer);
+    const placed = placePlayerInFormation(this.teams[i], p, this.clubFor(i), this.eraFor(i), this.formations[i]);
+    const best = placed.index;
+    this.teams[i] = placed.team;
     const team = this.teams[i];
-    let best = -1, bestScore = -99;
-    team.forEach((slot, s) => {
-      if (slot) return;
-      const sc = SLOTS[s] === p[1] ? 10 : LINE[SLOTS[s]] === LINE[p[1]] ? 4 : -6;
-      if (sc > bestScore) { bestScore = sc; best = s; }
-    });
-    const pen = SLOTS[best] === p[1] ? 0 : LINE[SLOTS[best]] === LINE[p[1]] ? 3 : 8;
-    team[best] = [p[0], p[1], p[2] - pen, this.club, this.era];
     this.pickedNames[i][p[0]] = 1;
-    this.options = this.options.filter((o) => o[0] !== p[0]);
+    if (this.squads[i]) this.squadRemaining[i] = this.squadRemaining[i].filter((o) => o[0] !== p[0]);
+    else this.options = this.options.filter((o) => o[0] !== p[0]);
     this.picksThisRound++;
 
     this.players.forEach((ws, k) => send(ws, {
       type: 'picked',
       byYou: k === i,
       player: team[best],
-      slot: SLOTS[best],
-      options: this.options,
+      slot: formationSlots(this.formations[i])[best],
+      club: this.clubFor(k),
+      era: this.eraFor(k),
+      options: this.optionsFor(k),
       yourTeam: this.teams[k],
       oppTeam: this.teams[1 - k],
+      yourFormation: this.formations[k],
+      oppFormation: this.formations[1 - k],
     }));
 
     if (this.picksThisRound >= 2) {
@@ -365,7 +416,11 @@ class Match {
       this.startRound();
     } else {
       this.turn = 1 - this.turn;
-      this.players.forEach((ws, k) => send(ws, { type: 'turn', yourTurn: this.turn === k, seconds: PICK_SECONDS }));
+      this.players.forEach((ws, k) => send(ws, {
+        type: 'turn', yourTurn: this.turn === k, seconds: PICK_SECONDS,
+        club: this.clubFor(k), era: this.eraFor(k), options: this.optionsFor(k),
+        yourFormation: this.formations[k], oppFormation: this.formations[1 - k],
+      }));
       this.armTimer();
     }
   }
@@ -426,6 +481,8 @@ class Match {
         oppAvg: Number(s[1 - i].avg.toFixed(2)),
         yourTeam: this.teams[i],
         oppTeam: this.teams[1 - i],
+        yourFormation: this.formations[i],
+        oppFormation: this.formations[1 - i],
         opponent: this.players[1 - i].playerName || 'Jogador',
       });
     });
