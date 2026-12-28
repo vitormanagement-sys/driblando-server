@@ -5,6 +5,7 @@ import { CLUBS } from '../data.js';
 import { STREETS_SQUADS, STREETS_CLUBS } from '../streets-squads.js';
 Object.assign(CLUBS, STREETS_SQUADS);
 import { normalizeFormation, formationSlots, placePlayerInFormation } from '../tactics.js';
+import { playerKey, teamHas, optionsForTeam } from '../player-identity.js';
 
 const PORT = process.env.PORT || 8080;
 const ERAS = ['00', '10', '20'];
@@ -300,7 +301,7 @@ class Match {
     // Tática de cada jogador, escolhida antes do draft e validada aqui:
     // valor inválido/ausente (cliente antigo) cai no 4-3-3.
     this.formations = [normalizeFormation(a.pendingFormation), normalizeFormation(b.pendingFormation)];
-    this.squadRemaining = this.squads.map((sq) => (sq ? CLUBS[sq.club][sq.era].slice() : null));
+    this.squadRemaining = this.squads.map((sq, i) => (sq ? optionsForTeam(CLUBS[sq.club][sq.era], this.teams[i]) : null));
     a.pendingSquad = null; b.pendingSquad = null; a.pendingFormation = null; b.pendingFormation = null;
     this.round = 1;
     this.firstPicker = Math.random() < 0.5 ? 0 : 1;
@@ -326,19 +327,25 @@ class Match {
   }
 
   buildOptions() {
-    // Opções partilhadas: quem escolhe primeiro tira o jogador do quadro.
-    // Plantel inteiro (11); cada jogador vê os primeiros 7 (scroll na barra).
-    const pool = shuffle(CLUBS[this.club][this.era].slice());
-    return pool.slice(0, 11);
+    // Pool da ronda = plantel inteiro baralhado. As opções de cada um
+    // excluem quem JÁ está no XI dele (nunca 2 iguais na mesma equipa,
+    // venha de que clube/era/liga vier) e completam-se com os seguintes
+    // do plantel até às 7 apresentadas, sempre que o plantel o permita.
+    // Quem escolhe primeiro tira o jogador do quadro (takenKeys).
+    this.takenKeys = new Set();
+    return shuffle(CLUBS[this.club][this.era].slice());
   }
 
   // Com equipa comprada ativa, as escolhas desse jogador vêm só do plantel
   // comprado (todos os restantes, escolhe quem quiser); o rival continua
   // com o clube+era sorteado da ronda.
-  optionsFor(i) { return this.squads[i] ? this.squadRemaining[i] : this.options; }
+  optionsFor(i) {
+    return this.squads[i] ? this.squadRemaining[i]
+      : optionsForTeam(this.options, this.teams[i], this.takenKeys);
+  }
   clubFor(i) { return this.squads[i] ? this.squads[i].club : this.club; }
   eraFor(i) { return this.squads[i] ? this.squads[i].era : this.era; }
-  visibleFor(i) { return this.squads[i] ? this.squadRemaining[i] : this.options.slice(0, 7); }
+  visibleFor(i) { return this.squads[i] ? this.squadRemaining[i] : this.optionsFor(i).slice(0, 7); }
 
   activateSquad(ws, msg) {
     const i = this.players.indexOf(ws);
@@ -346,7 +353,7 @@ class Match {
     const squad = cleanSquad(msg);
     if (!squad || this.squads[i]) { send(ws, { type: 'squadRejected' }); return; }
     this.squads[i] = squad;
-    this.squadRemaining[i] = CLUBS[squad.club][squad.era].filter((p) => !this.pickedNames[i][p[0]]);
+    this.squadRemaining[i] = optionsForTeam(CLUBS[squad.club][squad.era], this.teams[i]);
     send(ws, {
       type: 'squadActivated', club: squad.club, era: squad.era,
       options: this.optionsFor(i), yourTurn: this.turn === i,
@@ -389,14 +396,19 @@ class Match {
   }
 
   applyPick(i, p) {
+    // Última linha de defesa: ninguém entra duas vezes na mesma equipa.
+    if (!p || teamHas(this.teams[i], p[0])) { this.armTimer(); return; }
     clearTimeout(this.timer);
     const placed = placePlayerInFormation(this.teams[i], p, this.clubFor(i), this.eraFor(i), this.formations[i]);
     const best = placed.index;
     this.teams[i] = placed.team;
     const team = this.teams[i];
-    this.pickedNames[i][p[0]] = 1;
-    if (this.squads[i]) this.squadRemaining[i] = this.squadRemaining[i].filter((o) => o[0] !== p[0]);
-    else this.options = this.options.filter((o) => o[0] !== p[0]);
+    this.pickedNames[i][playerKey(p[0])] = 1;
+    if (this.squads[i]) {
+      this.squadRemaining[i] = optionsForTeam(CLUBS[this.squads[i].club][this.squads[i].era], this.teams[i]);
+    } else {
+      this.takenKeys.add(playerKey(p[0])); // sai do quadro da ronda
+    }
     this.picksThisRound++;
 
     this.players.forEach((ws, k) => send(ws, {
