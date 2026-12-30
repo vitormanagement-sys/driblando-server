@@ -7,6 +7,23 @@ Object.assign(CLUBS, STREETS_SQUADS);
 import { normalizeFormation, formationSlots, placePlayerInFormation } from '../tactics.js';
 import { playerKey, teamHas, optionsForTeam } from '../player-identity.js';
 
+
+// Marcador variado (2026-12-30, queixa "todos os jogos terminam 2-1"): a
+// formula antiga era deterministica (1.4 +- diff) e arredondava sempre
+// para 2-1/1-2. Vencedor continua a ser o overall mais forte; so o
+// marcador varia: golos do vencido 0-3, margem 1-4 (maior com diff maior),
+// empate 0-0 a 3-3.
+function variedScore(totalDiff) {
+  if (!totalDiff) { const r = Math.random(); const g = r < 0.22 ? 0 : r < 0.68 ? 1 : r < 0.92 ? 2 : 3; return [g, g]; }
+  const adv = Math.min(1, Math.abs(totalDiff) / 55);
+  const lr = Math.random();
+  const loser = lr < 0.38 - adv * 0.10 ? 0 : lr < 0.78 - adv * 0.06 ? 1 : lr < 0.95 ? 2 : 3;
+  const mr = Math.random();
+  const margin = mr < 0.62 - adv * 0.30 ? 1 : mr < 0.90 - adv * 0.08 ? 2 : mr < 0.98 ? 3 : 4;
+  const winner = Math.min(6, loser + margin);
+  return totalDiff > 0 ? [winner, loser] : [loser, winner];
+}
+
 const PORT = process.env.PORT || 8080;
 const ERAS = ['00', '10', '20'];
 const CLUB_NAMES = Object.keys(CLUBS);
@@ -480,9 +497,8 @@ class Match {
     const s = [this.strength(this.teams[0]), this.strength(this.teams[1])];
     // Score/épocas são só informativos: vence o overall médio mais forte.
     const seasons = [this.season(s[0].total), this.season(s[1].total)];
-    const diff = s[0].total - s[1].total;
-    const g = [this.goals(Math.max(0.3, 1.45 + diff * 0.22)), this.goals(Math.max(0.3, 1.45 - diff * 0.22))];
     const sums = this.teams.map((t) => t.reduce((sum, p) => sum + p[2], 0));
+    const g = variedScore(sums[0] - sums[1]); // marcador variado, vencedor = overall
     const draw = sums[0] === sums[1];
     const winner = draw ? -1 : sums[0] > sums[1] ? 0 : 1;
     this.players.forEach((ws, i) => {
