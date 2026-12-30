@@ -192,7 +192,11 @@ function removeFromQueue(ws) {
 
 function leaveQueue(ws) {
   removeFromQueue(ws);
-  send(ws, { type: 'queueLeft' });
+  // SEM resposta queueLeft (bug vídeo 2026-12-30, Espanhola 200->100 sem
+  // jogar): o cliente envia leaveQueue ao arrancar o jogo rápido e a
+  // resposta fazia-o voltar ao ecrã da liga durante o loading, já com
+  // as 100 moedas cobradas e sem reembolso. O cliente trata o cancelar
+  // localmente; esta resposta não é precisa para nada.
 }
 
 // ---------- Desafios 1v1 por nome ----------
