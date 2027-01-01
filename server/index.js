@@ -4,6 +4,8 @@ const WebSocketServer = WSSNamed || WebSocket.WebSocketServer || WebSocket.Serve
 import { CLUBS } from '../data.js';
 import { STREETS_SQUADS, STREETS_CLUBS } from '../streets-squads.js';
 Object.assign(CLUBS, STREETS_SQUADS);
+import { SOUTH_AMERICA_SQUADS, SOUTH_AMERICA_CLUBS, fixedEraFor } from '../south-america.js';
+Object.assign(CLUBS, SOUTH_AMERICA_SQUADS);
 import { normalizeFormation, formationSlots, placePlayerInFormation } from '../tactics.js';
 import { playerKey, teamHas, optionsForTeam } from '../player-identity.js';
 
@@ -39,7 +41,7 @@ const LEAGUES = {
   bundesliga: ['Bayern', 'Dortmund', 'Leverkusen', 'Schalke', 'Hamburgo', 'Gladbach', 'Stuttgart', 'Werder Bremen'],
   ligue1: ['PSG', 'Marseille', 'Lyon', 'Monaco', 'Lille', 'Saint-Étienne', 'Bordeaux', 'Nantes'],
   champions: ['Real Madrid', 'Barcelona', 'Man City', 'Liverpool', 'Bayern', 'PSG', 'Arsenal', 'Inter', 'Atlético', 'Dortmund', 'FC Porto', 'Benfica'],
-  libertadores: ['Flamengo', 'Palmeiras', 'Santos', 'Boca Juniors', 'River Plate', 'Sao Paulo', 'Gremio', 'Corinthians', 'Atletico Mineiro'],
+  libertadores: ['Flamengo', 'Palmeiras', 'Santos', 'Boca Juniors', 'River Plate', 'Sao Paulo', 'Gremio', 'Corinthians', 'Atletico Mineiro', ...SOUTH_AMERICA_CLUBS],
   streets: STREETS_CLUBS,
 };
 
@@ -339,7 +341,7 @@ class Match {
 
   startRound() {
     this.club = pickClubFor(this.league, this.clubs);
-    this.era = this.league === 'streets' ? Object.keys(CLUBS[this.club])[0] : this.league === 'champions' ? '20' : rnd(ERAS);
+    this.era = fixedEraFor(this.club) || (this.league === 'streets' ? Object.keys(CLUBS[this.club])[0] : this.league === 'champions' ? '20' : rnd(ERAS));
     this.turn = this.round % 2 === 1 ? this.firstPicker : 1 - this.firstPicker;
     this.picksThisRound = 0;
     this.options = this.buildOptions();
