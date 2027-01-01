@@ -3157,7 +3157,7 @@ export const CLUBS = {
    ],
    [
     "Adriano",
-    "EE",
+    "LE",
     85
    ],
    [
