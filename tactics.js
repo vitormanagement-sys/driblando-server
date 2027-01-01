@@ -26,7 +26,7 @@ export const FORMATIONS = {
     slots: ['GR', 'DC', 'DC', 'DC', 'ED', 'MCD', 'MC', 'MO', 'EE', 'PL', 'PL'],
     rows: [[9, 10], [4, 5, 6, 7, 8], [1, 2, 3], [0]],
     coords: [[50, 93], [72, 79], [50, 82], [28, 79], [88, 55], [63, 62], [50, 55], [37, 62], [12, 55], [63, 35], [37, 35]],
-    numbers: [1, 2, 4, 5, 7, 6, 8, 10, 11, 9, 10],
+    numbers: [1, 2, 4, 5, 7, 6, 8, 10, 3, 9, 11],
   },
   '4-2-3-1': {
     slots: ['GR', 'LD', 'DC', 'DC', 'LE', 'MCD', 'MCD', 'ED', 'MO', 'EE', 'PL'],
@@ -45,7 +45,7 @@ export const FORMATIONS = {
     slots: ['GR', 'DC', 'DC', 'DC', 'LD', 'MC', 'MC', 'LE', 'ED', 'PL', 'EE'],
     rows: [[8, 9, 10], [4, 5, 6, 7], [1, 2, 3], [0]],
     coords: [[50, 93], [72, 79], [50, 82], [28, 79], [88, 56], [62, 59], [38, 59], [12, 56], [80, 37], [50, 34], [20, 37]],
-    numbers: [1, 2, 4, 5, 7, 8, 6, 11, 7, 9, 11],
+    numbers: [1, 2, 4, 5, 3, 8, 6, 11, 7, 9, 10],
   },
   '4-1-4-1': {
     slots: ['GR', 'LD', 'DC', 'DC', 'LE', 'MCD', 'ED', 'MC', 'MC', 'EE', 'PL'],
@@ -90,8 +90,13 @@ export function randomFormation(rng) {
 
 // Penalização de overall interno por jogar fora da posição do slot:
 // posição exata 0, mesma linha -3, linha diferente -8 (regra já existente).
+// Exceção pesada (pedido do Vitor, 2027-01-01): jogador de campo na baliza
+// perde -50 — um 90 passa a valer 40, a média da equipa cai ~4,5 pontos e
+// é quase derrota automática, salvo rival muito mais fraco.
+export const FIELD_TO_GK_PENALTY = 50;
 export function positionPenalty(slotPos, playerPos) {
   if (slotPos === playerPos) return 0;
+  if (slotPos === 'GR') return FIELD_TO_GK_PENALTY;
   return LINE[slotPos] === LINE[playerPos] ? 3 : 8;
 }
 
@@ -103,7 +108,12 @@ export function bestSlotFor(team, p, formationId) {
   let bestScore = -99;
   team.forEach((slot, i) => {
     if (slot) return;
-    const sc = slots[i] === p[1] ? 10 : LINE[slots[i]] === LINE[p[1]] ? 4 : -6;
+    // Baliza é último recurso para jogador de campo: nunca o meter a GR
+    // havendo qualquer outro slot livre (antes empatava a -6 com a defesa
+    // e ganhava por ser o slot 0).
+    const sc = slots[i] === p[1] ? 10
+      : slots[i] === 'GR' ? -50
+      : LINE[slots[i]] === LINE[p[1]] ? 4 : -6;
     if (sc > bestScore) { bestScore = sc; best = i; }
   });
   if (best < 0) return null;

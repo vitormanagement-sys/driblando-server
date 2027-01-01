@@ -6,23 +6,30 @@ import { STREETS_SQUADS, STREETS_CLUBS } from '../streets-squads.js';
 Object.assign(CLUBS, STREETS_SQUADS);
 import { SOUTH_AMERICA_SQUADS, SOUTH_AMERICA_CLUBS, fixedEraFor } from '../south-america.js';
 Object.assign(CLUBS, SOUTH_AMERICA_SQUADS);
+import { BRAZIL_SQUADS, BRAZIL_CLUBS } from '../brazil.js';
+import { MEXICO_SQUADS, MEXICO_CLUBS } from '../mexico.js';
+Object.assign(CLUBS, BRAZIL_SQUADS); // Brasileirão 12x3 eras
+Object.assign(CLUBS, MEXICO_SQUADS); // Mexicana 8x3 eras
+for (const c of BRAZIL_CLUBS) { const y = fixedEraFor(c); if (y) CLUBS[c][y] = SOUTH_AMERICA_SQUADS[c][y]; }
 import { normalizeFormation, formationSlots, placePlayerInFormation } from '../tactics.js';
 import { playerKey, teamHas, optionsForTeam } from '../player-identity.js';
 
 
-// Marcador variado (2026-12-30, queixa "todos os jogos terminam 2-1"): a
-// formula antiga era deterministica (1.4 +- diff) e arredondava sempre
-// para 2-1/1-2. Vencedor continua a ser o overall mais forte; so o
-// marcador varia: golos do vencido 0-3, margem 1-4 (maior com diff maior),
-// empate 0-0 a 3-3.
+// Marcador variado (2026-12-30, queixa "todos os jogos terminam 2-1";
+// 2027-01-01, dois jogos 3-2 seguidos e pedido explicito de 6-0/1-0/4-0):
+// vencedor continua a ser o overall mais forte; so o marcador varia.
+// Vencido 0-3 golos (baliza a zero frequente), margem 1-6 (goleadas
+// possiveis e mais provaveis quanto maior a diferenca), vencedor ate 8,
+// empate 0-0 a 3-3. Simulado: diff total 11 -> 1-0 ~17%, 4-0 ~4%,
+// 6-0 ~1%, 3-2 ~7%; diff 55 -> 4-0 ~8%, 6-0 ~3%.
 function variedScore(totalDiff) {
   if (!totalDiff) { const r = Math.random(); const g = r < 0.22 ? 0 : r < 0.68 ? 1 : r < 0.92 ? 2 : 3; return [g, g]; }
   const adv = Math.min(1, Math.abs(totalDiff) / 55);
   const lr = Math.random();
-  const loser = lr < 0.38 - adv * 0.10 ? 0 : lr < 0.78 - adv * 0.06 ? 1 : lr < 0.95 ? 2 : 3;
+  const loser = lr < 0.40 + adv * 0.14 ? 0 : lr < 0.76 + adv * 0.05 ? 1 : lr < 0.94 + adv * 0.02 ? 2 : 3;
   const mr = Math.random();
-  const margin = mr < 0.62 - adv * 0.30 ? 1 : mr < 0.90 - adv * 0.08 ? 2 : mr < 0.98 ? 3 : 4;
-  const winner = Math.min(6, loser + margin);
+  const margin = mr < 0.44 - adv * 0.20 ? 1 : mr < 0.70 - adv * 0.20 ? 2 : mr < 0.86 - adv * 0.14 ? 3 : mr < 0.94 - adv * 0.07 ? 4 : mr < 0.982 - adv * 0.032 ? 5 : 6;
+  const winner = Math.min(8, loser + margin);
   return totalDiff > 0 ? [winner, loser] : [loser, winner];
 }
 
@@ -42,6 +49,8 @@ const LEAGUES = {
   ligue1: ['PSG', 'Marseille', 'Lyon', 'Monaco', 'Lille', 'Saint-Étienne', 'Bordeaux', 'Nantes'],
   champions: ['Real Madrid', 'Barcelona', 'Man City', 'Liverpool', 'Bayern', 'PSG', 'Arsenal', 'Inter', 'Atlético', 'Dortmund', 'FC Porto', 'Benfica'],
   libertadores: ['Flamengo', 'Palmeiras', 'Santos', 'Boca Juniors', 'River Plate', 'Sao Paulo', 'Gremio', 'Corinthians', 'Atletico Mineiro', ...SOUTH_AMERICA_CLUBS],
+  brasileira: BRAZIL_CLUBS,
+  mexicana: MEXICO_CLUBS,
   streets: STREETS_CLUBS,
 };
 
@@ -341,7 +350,7 @@ class Match {
 
   startRound() {
     this.club = pickClubFor(this.league, this.clubs);
-    this.era = fixedEraFor(this.club) || (this.league === 'streets' ? Object.keys(CLUBS[this.club])[0] : this.league === 'champions' ? '20' : rnd(ERAS));
+    this.era = this.league === 'libertadores' ? (fixedEraFor(this.club) || rnd(ERAS)) : this.league === 'streets' ? Object.keys(CLUBS[this.club])[0] : this.league === 'champions' ? '20' : rnd(ERAS);
     this.turn = this.round % 2 === 1 ? this.firstPicker : 1 - this.firstPicker;
     this.picksThisRound = 0;
     this.options = this.buildOptions();
